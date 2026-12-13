@@ -6,6 +6,8 @@ import numpy as np
 import torch
 import torch.nn as nn
 import time
+import urllib.request
+import hashlib
 
 from pathlib import Path
 from PIL import Image
@@ -28,6 +30,17 @@ BASE_DIR = Path(__file__).resolve().parent
 
 CHECKPOINT_PATH = BASE_DIR / "semantic_model" / "best_model.pth"
 CLASS_CSV_PATH = BASE_DIR / "dataset" / "class_dict_seg.csv"
+
+MODEL_URL = (
+    "https://github.com/muhammad-ali81/"
+    "AI-Civilian-UAV-Emergency-Landing/"
+    "releases/download/v1.0.0/best_model.pth"
+)
+
+EXPECTED_SHA256 = (
+    "686da8205f6b3dbdf9c95843cba3d058"
+    "d1af579e5d0fdccdbccf50bb0d03b585"
+)
 
 
 # ==================================================
@@ -140,14 +153,12 @@ div[data-testid="stMetricValue"] {
     border-radius: 11px;
     padding: 12px 22px;
     font-weight: 700;
-    transition: all 0.2s ease;
 }
 
 .stButton > button:hover {
     background: linear-gradient(100deg,#0891b2,#3b82f6);
     border: none;
     transform: translateY(-2px);
-    box-shadow: 0 7px 20px rgba(14,165,233,0.25);
 }
 
 [data-testid="stFileUploader"] {
@@ -271,16 +282,113 @@ def load_instance_model():
 
 
 # ==================================================
-# 6. LOAD TRAINED DEEPLABV3 MODEL
+# 6. DOWNLOAD AND LOAD DEEPLABV3 MODEL
 # ==================================================
+
+def download_semantic_checkpoint():
+
+    CHECKPOINT_PATH.parent.mkdir(
+        parents=True,
+        exist_ok=True
+    )
+
+    if CHECKPOINT_PATH.exists():
+        return
+
+    temp_path = CHECKPOINT_PATH.with_suffix(
+        ".pth.download"
+    )
+
+    try:
+
+        st.info(
+            "Downloading trained DeepLabV3 model "
+            "from GitHub Release. Please wait..."
+        )
+
+        progress = st.progress(0)
+        status = st.empty()
+
+        request = urllib.request.Request(
+            MODEL_URL,
+            headers={
+                "User-Agent": "UAV-Intelligence-Platform"
+            }
+        )
+
+        sha256 = hashlib.sha256()
+        downloaded = 0
+
+        with urllib.request.urlopen(
+            request,
+            timeout=120
+        ) as response:
+
+            total_size = int(
+                response.headers.get(
+                    "Content-Length",
+                    0
+                )
+            )
+
+            with open(temp_path, "wb") as output:
+
+                while True:
+
+                    chunk = response.read(
+                        1024 * 1024
+                    )
+
+                    if not chunk:
+                        break
+
+                    output.write(chunk)
+                    sha256.update(chunk)
+
+                    downloaded += len(chunk)
+
+                    if total_size:
+
+                        percentage = min(
+                            int(downloaded * 100 / total_size),
+                            100
+                        )
+
+                        progress.progress(percentage)
+
+                        status.text(
+                            f"Downloaded {downloaded / (1024**2):.1f} MB "
+                            f"of {total_size / (1024**2):.1f} MB"
+                        )
+
+        if sha256.hexdigest() != EXPECTED_SHA256:
+
+            raise ValueError(
+                "SHA-256 verification failed. "
+                "The downloaded checkpoint may be corrupted."
+            )
+
+        temp_path.replace(CHECKPOINT_PATH)
+
+        progress.progress(100)
+        status.success(
+            "DeepLabV3 model downloaded and verified."
+        )
+
+    except Exception as error:
+
+        if temp_path.exists():
+            temp_path.unlink()
+
+        raise RuntimeError(
+            f"Semantic model download failed: {error}"
+        ) from error
+
 
 @st.cache_resource
 def load_semantic_model():
 
-    if not CHECKPOINT_PATH.exists():
-        raise FileNotFoundError(
-            f"Semantic checkpoint not found: {CHECKPOINT_PATH}"
-        )
+    download_semantic_checkpoint()
 
     checkpoint = torch.load(
         CHECKPOINT_PATH,
@@ -289,14 +397,18 @@ def load_semantic_model():
     )
 
     if "model_state_dict" in checkpoint:
+
         state_dict = checkpoint["model_state_dict"]
 
     elif "state_dict" in checkpoint:
+
         state_dict = checkpoint["state_dict"]
 
     else:
+
         raise KeyError(
-            "Checkpoint does not contain model_state_dict or state_dict."
+            "Checkpoint does not contain model_state_dict "
+            "or state_dict."
         )
 
     model = deeplabv3_resnet50(
@@ -371,38 +483,68 @@ def load_semantic_model():
 @st.cache_data
 def load_class_metadata():
 
-    if not CLASS_CSV_PATH.exists():
-        raise FileNotFoundError(
-            f"Class CSV file not found: {CLASS_CSV_PATH}"
-        )
+    # Use original dataset colour metadata if available.
+    if CLASS_CSV_PATH.exists():
 
-    df = pd.read_csv(CLASS_CSV_PATH)
+        df = pd.read_csv(CLASS_CSV_PATH)
 
-    df.columns = [
-        str(column).strip().lower()
-        for column in df.columns
-    ]
+        df.columns = [
+            str(column).strip().lower()
+            for column in df.columns
+        ]
 
-    required_columns = ["name", "r", "g", "b"]
+        required_columns = [
+            "name",
+            "r",
+            "g",
+            "b"
+        ]
 
-    for column in required_columns:
-        if column not in df.columns:
+        for column in required_columns:
+
+            if column not in df.columns:
+
+                raise ValueError(
+                    f"Required column '{column}' "
+                    "missing from class_dict_seg.csv."
+                )
+
+        if len(df) != 24:
+
             raise ValueError(
-                f"Required column '{column}' missing from class_dict_seg.csv."
+                f"Expected 24 dataset classes, found {len(df)}."
             )
 
-    if len(df) != 24:
-        raise ValueError(
-            f"Expected 24 dataset classes, found {len(df)}."
-        )
+        class_colors = {}
+
+        for class_id, row in df.iterrows():
+
+            class_colors[int(class_id)] = [
+                int(row["r"]),
+                int(row["g"]),
+                int(row["b"])
+            ]
+
+        return class_colors
+
+    # Fallback colours for Streamlit Cloud
+    # when the original dataset CSV is unavailable.
+
+    rng = np.random.default_rng(42)
 
     class_colors = {}
 
-    for class_id, row in df.iterrows():
-        class_colors[int(class_id)] = [
-            int(row["r"]),
-            int(row["g"]),
-            int(row["b"])
+    class_colors[0] = [0, 0, 0]
+
+    for class_id in range(1, 24):
+
+        class_colors[class_id] = [
+            int(value)
+            for value in rng.integers(
+                50,
+                256,
+                size=3
+            )
         ]
 
     return class_colors
@@ -412,38 +554,51 @@ def load_class_metadata():
 # 8. LOAD ALL MODELS
 # ==================================================
 
-with st.spinner("Initializing AI models..."):
+try:
 
-    detection_model = load_detection_model()
+    with st.spinner("Initializing AI models..."):
 
-    segmentation_model = load_instance_model()
+        detection_model = load_detection_model()
 
-    (
-        semantic_model,
-        semantic_checkpoint,
-        semantic_class_names,
-        NORMALIZATION_MEAN,
-        NORMALIZATION_STD,
-        IMAGE_SIZE
-    ) = load_semantic_model()
+        segmentation_model = load_instance_model()
 
-    SEMANTIC_COLORS = load_class_metadata()
+        (
+            semantic_model,
+            semantic_checkpoint,
+            semantic_class_names,
+            NORMALIZATION_MEAN,
+            NORMALIZATION_STD,
+            IMAGE_SIZE
+        ) = load_semantic_model()
 
+        SEMANTIC_COLORS = load_class_metadata()
 
-CLASS_NAMES = {
-    class_id: str(class_name)
-    for class_id, class_name in enumerate(semantic_class_names)
-}
+    CLASS_NAMES = {
+        class_id: str(class_name)
+        for class_id, class_name in enumerate(
+            semantic_class_names
+        )
+    }
 
-st.success(
-    "All three AI models initialized successfully."
-)
+    st.success(
+        "All three AI models initialized successfully."
+    )
 
-st.caption(
-    f"Device: {DEVICE}  |  "
-    f"Input Size: {IMAGE_SIZE} × {IMAGE_SIZE}  |  "
-    f"Semantic Classes: {len(CLASS_NAMES)}"
-)
+    st.caption(
+        f"Device: {DEVICE}  |  "
+        f"Input Size: {IMAGE_SIZE} × {IMAGE_SIZE}  |  "
+        f"Semantic Classes: {len(CLASS_NAMES)}"
+    )
+
+except Exception as error:
+
+    st.error(
+        f"Model initialization failed: {error}"
+    )
+
+    st.exception(error)
+
+    st.stop()
 
 
 # ==================================================
@@ -485,7 +640,9 @@ def predict_semantic_mask(image):
     tensor = tensor.to(DEVICE)
 
     with torch.no_grad():
+
         predictions = semantic_model(tensor)
+
         logits = predictions["out"]
 
         class_mask = torch.argmax(
@@ -531,6 +688,7 @@ def generate_semantic_visualization(
     )
 
     for class_id, color in SEMANTIC_COLORS.items():
+
         color_mask[class_mask == class_id] = color
 
     overlay = cv2.addWeighted(
@@ -550,6 +708,7 @@ def calculate_class_percentages(
 ):
 
     total_pixels = class_mask.size
+
     results = []
 
     for class_id, class_name in class_names.items():
@@ -565,9 +724,16 @@ def calculate_class_percentages(
             ) * 100
 
             results.append({
+
                 "Terrain / Object Class": class_name,
+
                 "Pixel Count": pixel_count,
-                "Area Percentage": round(percentage, 2)
+
+                "Area Percentage": round(
+                    percentage,
+                    2
+                )
+
             })
 
     return pd.DataFrame(results)
@@ -592,7 +758,8 @@ def assess_landing_zone(
     for class_id, class_name in class_names.items():
 
         percentages[class_name] = (
-            np.sum(class_mask == int(class_id)) / total_pixels
+            np.sum(class_mask == int(class_id))
+            / total_pixels
         ) * 100
 
     candidate_surface = (
@@ -648,7 +815,10 @@ def assess_landing_zone(
         + obstacles * 0.90
     )
 
-    visual_risk = min(100, max(0, visual_risk))
+    visual_risk = min(
+        100,
+        max(0, visual_risk)
+    )
 
     if visual_risk < 20:
         risk_category = "Lower Visual Risk"
@@ -664,15 +834,50 @@ def assess_landing_zone(
 
     results = {
 
-        "Candidate Surface Pixels (%)": round(candidate_surface, 2),
-        "Vegetation (%)": round(vegetation, 2),
-        "Buildings / Roof (%)": round(buildings, 2),
-        "People (%)": round(people, 2),
-        "Vehicles (%)": round(cars + bicycles, 2),
-        "Water / Pool (%)": round(water, 2),
-        "Trees (%)": round(trees, 2),
-        "Rocks (%)": round(rocks, 2),
-        "Other Obstacles (%)": round(obstacles, 2),
+        "Candidate Surface Pixels (%)": round(
+            candidate_surface,
+            2
+        ),
+
+        "Vegetation (%)": round(
+            vegetation,
+            2
+        ),
+
+        "Buildings / Roof (%)": round(
+            buildings,
+            2
+        ),
+
+        "People (%)": round(
+            people,
+            2
+        ),
+
+        "Vehicles (%)": round(
+            cars + bicycles,
+            2
+        ),
+
+        "Water / Pool (%)": round(
+            water,
+            2
+        ),
+
+        "Trees (%)": round(
+            trees,
+            2
+        ),
+
+        "Rocks (%)": round(
+            rocks,
+            2
+        ),
+
+        "Other Obstacles (%)": round(
+            obstacles,
+            2
+        ),
 
         "Experimental Visual Risk Score": round(
             visual_risk,
@@ -692,7 +897,9 @@ def assess_landing_zone(
 st.sidebar.markdown("""
 <div style="padding:15px 5px 20px 5px;">
     <div class="sidebar-brand">🚁 UAV AI</div>
-    <div class="sidebar-subtitle">INTELLIGENCE DASHBOARD</div>
+    <div class="sidebar-subtitle">
+        INTELLIGENCE DASHBOARD
+    </div>
 </div>
 """, unsafe_allow_html=True)
 
@@ -769,17 +976,28 @@ uploaded_file = st.file_uploader(
 
 if uploaded_file is not None:
 
-    image = Image.open(
-        uploaded_file
-    ).convert("RGB")
+    try:
 
-    image_array = np.array(image)
+        image = Image.open(
+            uploaded_file
+        ).convert("RGB")
+
+        image_array = np.array(image)
+
+    except Exception as error:
+
+        st.error(
+            f"Could not read uploaded image: {error}"
+        )
+
+        st.stop()
 
     st.markdown("### 🖼️ Uploaded Image")
 
     image_col1, image_col2 = st.columns([2, 1])
 
     with image_col1:
+
         st.image(
             image_array,
             caption="Original UAV Image",
@@ -817,17 +1035,21 @@ if uploaded_file is not None:
 
         total_start_time = time.time()
 
-        # ==================================================
+        # ==========================================
         # MODULE 1: OBJECT DETECTION
-        # ==================================================
+        # ==========================================
 
-        st.markdown("## 🔍 Module 1 — Object Detection")
+        st.markdown(
+            "## 🔍 Module 1 — Object Detection"
+        )
 
         st.caption(
             "YOLOv8-based detection of potential objects and obstacles."
         )
 
-        with st.spinner("Running YOLOv8 Object Detection..."):
+        with st.spinner(
+            "Running YOLOv8 Object Detection..."
+        ):
 
             start_time = time.time()
 
@@ -837,7 +1059,9 @@ if uploaded_file is not None:
                 verbose=False
             )
 
-            detection_time = time.time() - start_time
+            detection_time = (
+                time.time() - start_time
+            )
 
             detection_result = detection_results[0]
 
@@ -866,13 +1090,18 @@ if uploaded_file is not None:
 
                 confidence_score = float(box.conf[0])
 
-                x1, y1, x2, y2 = box.xyxy[0].cpu().numpy()
+                x1, y1, x2, y2 = (
+                    box.xyxy[0].cpu().numpy()
+                )
 
                 detections.append({
 
                     "Object": class_name,
 
-                    "Confidence": round(confidence_score, 3),
+                    "Confidence": round(
+                        confidence_score,
+                        3
+                    ),
 
                     "X1": round(float(x1), 1),
 
@@ -886,16 +1115,24 @@ if uploaded_file is not None:
 
         col1, col2, col3 = st.columns(3)
 
-        col1.metric("Detected Objects", len(detections))
+        col1.metric(
+            "Detected Objects",
+            len(detections)
+        )
 
-        col2.metric("Inference Time", f"{detection_time:.3f} sec")
+        col2.metric(
+            "Inference Time",
+            f"{detection_time:.3f} sec"
+        )
 
         col3.metric(
             "Image Resolution",
             f"{image.width} × {image.height}"
         )
 
-        with st.expander("📋 View Object Detection Details"):
+        with st.expander(
+            "📋 View Object Detection Details"
+        ):
 
             if detections:
 
@@ -910,37 +1147,48 @@ if uploaded_file is not None:
             else:
 
                 st.warning(
-                    "No objects detected at the selected confidence threshold."
+                    "No objects detected at the selected "
+                    "confidence threshold."
                 )
 
         st.divider()
 
 
-        # ==================================================
+        # ==========================================
         # MODULE 2: INSTANCE SEGMENTATION
-        # ==================================================
+        # ==========================================
 
-        st.markdown("## 🎯 Module 2 — Instance Segmentation")
+        st.markdown(
+            "## 🎯 Module 2 — Instance Segmentation"
+        )
 
         st.caption(
             "Pixel-level masks for individually detected objects."
         )
 
-        with st.spinner("Generating instance segmentation masks..."):
+        with st.spinner(
+            "Generating instance segmentation masks..."
+        ):
 
             segmentation_start = time.time()
 
-            segmentation_results = segmentation_model.predict(
-                source=image_array,
-                conf=confidence,
-                verbose=False
+            segmentation_results = (
+                segmentation_model.predict(
+                    source=image_array,
+                    conf=confidence,
+                    verbose=False
+                )
             )
 
-            segmentation_time = time.time() - segmentation_start
+            segmentation_time = (
+                time.time() - segmentation_start
+            )
 
             segmentation_result = segmentation_results[0]
 
-            segmentation_output = segmentation_result.plot()
+            segmentation_output = (
+                segmentation_result.plot()
+            )
 
             segmentation_output = cv2.cvtColor(
                 segmentation_output,
@@ -961,7 +1209,9 @@ if uploaded_file is not None:
 
                 class_id = int(box.cls[0])
 
-                class_name = segmentation_model.names[class_id]
+                class_name = (
+                    segmentation_model.names[class_id]
+                )
 
                 confidence_score = float(box.conf[0])
 
@@ -969,17 +1219,27 @@ if uploaded_file is not None:
 
                     "Object": class_name,
 
-                    "Confidence": round(confidence_score, 3)
+                    "Confidence": round(
+                        confidence_score,
+                        3
+                    )
 
                 })
 
-        segmentation_count = len(segmentation_details)
+        segmentation_count = len(
+            segmentation_details
+        )
 
-        masks_generated = segmentation_result.masks is not None
+        masks_generated = (
+            segmentation_result.masks is not None
+        )
 
         col1, col2, col3 = st.columns(3)
 
-        col1.metric("Segmented Objects", segmentation_count)
+        col1.metric(
+            "Segmented Objects",
+            segmentation_count
+        )
 
         col2.metric(
             "Inference Time",
@@ -991,7 +1251,9 @@ if uploaded_file is not None:
             "Yes" if masks_generated else "No"
         )
 
-        with st.expander("📋 View Instance Segmentation Details"):
+        with st.expander(
+            "📋 View Instance Segmentation Details"
+        ):
 
             if segmentation_details:
 
@@ -1014,11 +1276,13 @@ if uploaded_file is not None:
         st.divider()
 
 
-        # ==================================================
+        # ==========================================
         # MODULE 3: SEMANTIC SEGMENTATION
-        # ==================================================
+        # ==========================================
 
-        st.markdown("## 🌍 Module 3 — Terrain Semantic Segmentation")
+        st.markdown(
+            "## 🌍 Module 3 — Terrain Semantic Segmentation"
+        )
 
         st.caption(
             "Custom-trained DeepLabV3-ResNet50 model "
@@ -1033,7 +1297,9 @@ if uploaded_file is not None:
 
             class_mask = predict_semantic_mask(image)
 
-            semantic_time = time.time() - semantic_start
+            semantic_time = (
+                time.time() - semantic_start
+            )
 
             color_mask, semantic_overlay = (
                 generate_semantic_visualization(
@@ -1080,7 +1346,9 @@ if uploaded_file is not None:
             len(CLASS_NAMES)
         )
 
-        st.markdown("### 📊 Terrain Class Distribution")
+        st.markdown(
+            "### 📊 Terrain Class Distribution"
+        )
 
         class_df = calculate_class_percentages(
             class_mask,
@@ -1089,7 +1357,9 @@ if uploaded_file is not None:
 
         if not class_df.empty:
 
-            distribution_col1, distribution_col2 = st.columns([1, 1])
+            distribution_col1, distribution_col2 = (
+                st.columns([1, 1])
+            )
 
             with distribution_col1:
 
@@ -1108,7 +1378,9 @@ if uploaded_file is not None:
                     horizontal=True
                 )
 
-        with st.expander("🎨 View Semantic Color Legend"):
+        with st.expander(
+            "🎨 View Semantic Color Legend"
+        ):
 
             legend_data = []
 
@@ -1138,11 +1410,13 @@ if uploaded_file is not None:
         st.divider()
 
 
-        # ==================================================
+        # ==========================================
         # MODULE 4: LANDING ZONE ASSESSMENT
-        # ==================================================
+        # ==========================================
 
-        st.markdown("## 🛬 Module 4 — Visual Landing Zone Assessment")
+        st.markdown(
+            "## 🛬 Module 4 — Visual Landing Zone Assessment"
+        )
 
         st.caption(
             "Preliminary identification of visually potential "
@@ -1170,7 +1444,9 @@ if uploaded_file is not None:
             f"{assessment['Vegetation (%)']:.2f}%"
         )
 
-        st.markdown("### 📋 Surface Assessment Results")
+        st.markdown(
+            "### 📋 Surface Assessment Results"
+        )
 
         assessment_df = pd.DataFrame([
 
@@ -1189,24 +1465,24 @@ if uploaded_file is not None:
             hide_index=True
         )
 
-        st.info(
-            """
-            Paved areas, grass, dirt, and gravel are treated as
-            visually identified candidate surface classes.
+        st.info("""
+        Paved areas, grass, dirt, and gravel are treated as
+        visually identified candidate surface classes.
 
-            Their presence does not establish physical suitability,
-            ground firmness, slope, clearance, or safe landing.
-            """
-        )
+        Their presence does not establish physical suitability,
+        ground firmness, slope, clearance, or safe landing.
+        """)
 
         st.divider()
 
 
-        # ==================================================
+        # ==========================================
         # MODULE 5: EXPERIMENTAL RISK SCORING
-        # ==================================================
+        # ==========================================
 
-        st.markdown("## ⚠️ Module 5 — Experimental Visual Risk Scoring")
+        st.markdown(
+            "## ⚠️ Module 5 — Experimental Visual Risk Scoring"
+        )
 
         st.caption(
             "Heuristic visual risk summary based on semantic class proportions."
@@ -1224,7 +1500,9 @@ if uploaded_file is not None:
             risk_category
         )
 
-        st.progress(int(visual_risk))
+        st.progress(
+            int(visual_risk)
+        )
 
         detected_people = sum(
             1 for item in detections
@@ -1242,36 +1520,47 @@ if uploaded_file is not None:
             ]
         )
 
-        st.markdown("### 🚧 Detected Potential Hazards")
+        st.markdown(
+            "### 🚧 Detected Potential Hazards"
+        )
 
         col1, col2, col3 = st.columns(3)
 
-        col1.metric("Detected People", detected_people)
-
-        col2.metric("Detected Vehicles", detected_vehicles)
-
-        col3.metric("Total Detected Objects", len(detections))
-
-        st.warning(
-            """
-            This score uses semantic pixel proportions only.
-            Object detections are displayed separately and are not
-            incorporated into the score.
-
-            It does not calculate actual obstacle distance,
-            landing-zone dimensions, ground firmness, slope,
-            wind, UAV altitude, or physical clearance.
-            """
+        col1.metric(
+            "Detected People",
+            detected_people
         )
+
+        col2.metric(
+            "Detected Vehicles",
+            detected_vehicles
+        )
+
+        col3.metric(
+            "Total Detected Objects",
+            len(detections)
+        )
+
+        st.warning("""
+        This score uses semantic pixel proportions only.
+        Object detections are displayed separately and are not
+        incorporated into the score.
+
+        It does not calculate actual obstacle distance,
+        landing-zone dimensions, ground firmness, slope,
+        wind, UAV altitude, or physical clearance.
+        """)
 
         st.divider()
 
 
-        # ==================================================
+        # ==========================================
         # MODEL PERFORMANCE COMPARISON
-        # ==================================================
+        # ==========================================
 
-        st.markdown("## 📊 Model Performance Comparison")
+        st.markdown(
+            "## 📊 Model Performance Comparison"
+        )
 
         comparison_df = pd.DataFrame({
 
@@ -1303,7 +1592,9 @@ if uploaded_file is not None:
             hide_index=True
         )
 
-        total_time = time.time() - total_start_time
+        total_time = (
+            time.time() - total_start_time
+        )
 
         st.metric(
             "Total Analysis Time",
@@ -1313,11 +1604,13 @@ if uploaded_file is not None:
         st.divider()
 
 
-        # ==================================================
+        # ==========================================
         # RESEARCH LIMITATIONS
-        # ==================================================
+        # ==========================================
 
-        st.markdown("## ⚠️ Research Limitations")
+        st.markdown(
+            "## ⚠️ Research Limitations"
+        )
 
         with st.expander(
             "View Model Evaluation and Research Limitations",
@@ -1373,7 +1666,9 @@ else:
 
 st.divider()
 
-st.markdown("## 🧪 Research Prototype Development Roadmap")
+st.markdown(
+    "## 🧪 Research Prototype Development Roadmap"
+)
 
 roadmap_df = pd.DataFrame({
 
