@@ -103,3 +103,4 @@ AI/ML Researcher | Computer Vision | Deep Learning | Electrical Engineer
 
 - GitHub: https://github.com/muhammad-ali81
 - LinkedIn: https://www.linkedin.com/in/engr-muhammad-ali-engineer/
+- Live Link: https://ai-civilian-uav-emergency-landing-6nazekvwfknzquzvhk9zvo.streamlit.app/
