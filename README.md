@@ -2,7 +2,7 @@
 
 An AI-powered computer vision system for **UAV emergency landing-zone perception and risk-aware assessment**. The application analyzes aerial images to identify objects, detect potential obstacles, and classify surrounding terrain to support safer emergency landing decisions.
 
-**[Live Demo](ADD_YOUR_STREAMLIT_APP_URL_HERE)** | **[GitHub Repository](https://github.com/muhammad-ali81/AI-Civilian-UAV-Emergency-Landing)**
+**[Live Demo]([ADD_YOUR_STREAMLIT_APP_URL_HERE](https://ai-civilian-uav-emergency-landing-6nazekvwfknzquzvhk9zvo.streamlit.app/))** | **[GitHub Repository](https://github.com/muhammad-ali81/AI-Civilian-UAV-Emergency-Landing)**
 
 ## Project Overview
 
